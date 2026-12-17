@@ -71,7 +71,7 @@ E0 (foundation) and E10 (integration + demo) are what make 1–9 demonstrable.
 
 ## 3. Execution order (critical path)
 
-> **Where we stopped (16.12.2026):** E1.3 → … → E7.4 are done, each on its own stacked branch, pushed and waiting for PRs. E9.1 has been started (see its notes); next comes the answer to its open question, then the implementation.
+> **Where we stopped (17.12.2026):** E1.3 → … → E7.4 and E9.1 are done, each on its own stacked branch, pushed and waiting for PRs. Next: E9.2.
 
 Do these in order. ⏱ marks the target end of each block. If a block overruns, drop that block's P1
 items first, never P0 items of later blocks.
@@ -569,23 +569,20 @@ Matching runs per track before rendering, so reporter tracks are not blurred and
 
 ### E9 — Audio: beep over spoken sensitive data (milestone item 8)
 
-#### [~] E9.1 ASR wrapper · P0 · deps: E0.6, E6.1
+#### [x] E9.1 ASR wrapper · P0 · deps: E0.6, E6.1
 `audio/asr.py` implementing `Asr`: faster-whisper from the **local** model dir (D9), int8 CPU, `word_timestamps=True`, VAD filter on, language auto/pl/en. Output: `Word(text, start_ms, end_ms, prob, lang)`. Segments where ASR fails or produces nothing while VAD says speech → an `UnrecognizedSpeech(start_ms, end_ms)` span (used for fail-closed).
-- [ ] Test (`models`, `slow`): on the H4/TTS fixture, word count is within ±20 % of the transcript, the fake PESEL appears as digits or number words, and timestamps are monotonic and within the clip.
-- **Status (16.12, end of day): started, paused.** Branch `t/E9.1-asr` (stacked on E7.4). It contains only the new dependency `faster-whisper` 1.2.1 (+ ctranslate2 4.9.3, tokenizers, huggingface-hub…; rows in LICENSES.md). `audio/asr.py` is not written yet.
-- Findings from the prototype (whisper-small, int8, CPU):
-  - **Don't let faster-whisper decode files:** its `decode_audio` calls `av.open(..., metadata_errors=…)`, which PyAV 19 rejects. Pass the samples from E6.1's `decode_audio_for_asr` (16 kHz mono float32) instead; this works.
-  - **Offline:** load with `WhisperModel(<local dir>, device="cpu", compute_type="int8", local_files_only=True)`, and set `HF_HUB_OFFLINE=1`. The Silero VAD v6 model ships inside the package (`faster_whisper/assets/silero_vad_v6.onnx`), so nothing is downloaded. Plan: a test that blocks sockets during transcription.
-  - **Fixtures:**
-    - `pl_pii.wav` (15.7 s): 7.5 s to transcribe; language `pl` at 0.99. The PESEL comes out as two tokens, `4405` + `-1401359,`; the phone number as three, `601`/`-234`/`-567.`. Word probabilities are ≥ 0.61. The SAPI voice reads "PESEL" aloud as "powszechny elektroniczny system ewidencji ludności".
-    - `en_pii.wav`: `en` at 0.99, the phone number as `555`/`-123`/`-4567.`
-    - `pl_plain.wav`: clean.
-  - **VAD** (`get_speech_timestamps`): the default options give one region per clip. With `min_silence_duration_ms=300` and `speech_pad_ms=100`, the regions follow the speech closely, e.g. pl_pii: 0–1.6 s and 2.27–15.11 s. The words end at 14.28 s, so the clip's tail would count as "speech without words" (~0.8 s). Tune the thresholds on the fixtures.
-- **Open question (asked; user paused before answering):** besides "VAD hears speech but no word covers it" (gap ≥ 0.5 s, words padded 0.25 s), should words with Whisper probability < 0.3 also become `UnrecognizedSpeech`, so they get beeped? The recommendation is yes, for recall: a misheard name or number would otherwise pass the PII rules. On the clean fixtures every word is ≥ 0.6.
-- Planned design (not yet approved):
-  - **Types:** `Word(text, start_ms, end_ms, prob, lang)`, `UnrecognizedSpeech(start_ms, end_ms)`, and `Transcript(words, unrecognized, language)`. `Asr.transcribe(track: AudioTrack, language) -> Transcript`.
-  - **Model choice:** the model dir's files are verified via `ModelStore`. Config `RW_ASR_MODEL` (`small`/`medium`, D9).
-  - **Failure:** if ASR fails entirely, raise `AsrError`; E9.4 then beeps the whole track.
+- [x] Test (`models`, `slow`): on the H4/TTS fixture, word count is within ±20 % of the transcript, the fake PESEL appears as digits or number words, and timestamps are monotonic and within the clip. → `tests/integration/test_asr_models.py` (9 tests, ~40 s, all sockets blocked during load and transcription). The word-count reference is the *spoken* text: the SAPI voice reads "PESEL" out as five words.
+- Decisions (user, 17.12):
+  - words with Whisper probability **< 0.3** are `UnrecognizedSpeech` too (`RW_ASR_MIN_WORD_PROB`), and give no "coverage" for the VAD-gap check;
+  - language: `RW_ASR_LANGUAGE=auto|pl|en` (default auto). A detected language other than pl/en **falls back to Polish**.
+- Implemented: `audio/types.py` (`Word`, `UnrecognizedSpeech`, `Transcript`, the `Asr` protocol, `AsrError`; `Word.__repr__` hides the text) and `audio/asr.py` (`WhisperAsr`, plus the pure `clean_words`, `find_unrecognized` and `choose_language`). Unit tests with a stub model: `tests/unit/test_asr_unit.py` (34, incl. a Hypothesis property).
+  - **Unrecognised speech** = VAD speech with no confident word within `RW_ASR_WORD_PAD_MS` (250) for ≥ `RW_ASR_GAP_MS` (500), plus low-probability words; the spans are merged and sorted. VAD: Silero, threshold 0.5, `min_silence` 300 ms, `speech_pad` 100 ms (config).
+  - **Failure:** model load, VAD, language detection, or a failure before the first segment → `AsrError` (E9.4 beeps the whole track). A failure after some segments → everything from the last good segment to the end of the track is unrecognised. `JobCancelled` from `progress()` propagates. Exception messages are never logged or chained.
+  - The model files are SHA-256-verified through `ModelStore`, and a missing model raises `ModelIntegrityError` before faster-whisper is called. `HF_HUB_OFFLINE=1` is set on load.
+- Findings (whisper-small, int8, CPU; ~8 s per 15 s clip):
+  - **Don't let faster-whisper decode files:** its `decode_audio` calls `av.open(..., metadata_errors=…)`, which PyAV 19 rejects. Pass the samples from `decode_audio_for_asr` instead.
+  - The PESEL comes out as `4405` + `-1401359,`, the phone number as `601`/`-234`/`-567.` (E9.2 must join digit tokens and strip `-`/punctuation). Words on the clean fixtures have probability ≥ 0.62.
+  - **pl_pii's tail (14.59–15.11 s) is unrecognised, correctly:** Whisper ends the last word ("…567") at 14.34 s, but RMS shows speech until ~15.0 s. Whisper truncates the final word, so the fail-closed span covers the end of the phone number. The other fixtures have no unrecognised spans.
 
 #### [ ] E9.2 PII rules: identifiers · P0 · deps: E0.2
 `audio/pii/ids.py`, a pure module. It normalizes the word stream (lowercase, strip punctuation, **Polish number words → digits**: "czterdzieści cztery zero pięć…" → "4405…", digits split across words joined back together, "małpa"/"at" → `@`, "kropka"/"dot" → `.`), then detects spans whose tokens map back to word indices: **PESEL** (11 digits, checksum + valid date), **NIP** (10 digits, checksum), **REGON** (9/14, checksum), **IBAN/NRB** (PL + 26 digits or 26 digits, mod-97), **phone** (PL 9 digits, optional +48/0048, typical groupings), **e-mail**, **ID card** (3 letters + 6 digits, checksum), **passport** (2 letters + 7 digits, checksum). Checksum-invalid matches of the right length are **still flagged** as `*_SUSPECT` (recall over precision) and get beeped too.

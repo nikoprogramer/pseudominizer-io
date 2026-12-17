@@ -95,6 +95,26 @@ class Settings(BaseSettings):
     blur_noise_sigma: float = Field(default=10.0, ge=0, le=64)
     blur_feather: float = Field(default=0.15, ge=0, le=1)
     blur_seed: int = Field(default=0, ge=0)
+    # Speech recognition (TODO.md E9.1, D9): faster-whisper, int8 on the CPU. `small` for dev and
+    # tests, `medium` (optional download, ~3× slower) for better Polish. "auto" detects pl or en;
+    # any other detected language falls back to Polish (user, 17.12).
+    asr_model: Literal["small", "medium"] = "small"
+    asr_language: Literal["auto", "pl", "en"] = "auto"
+    # CTranslate2 threads; 0 = its own default (4).
+    asr_cpu_threads: int = Field(default=0, ge=0, le=64)
+    # Fail closed (user, 17.12): words below this probability count as unrecognised speech and are
+    # beeped whole. Every word on the clean TTS fixtures is ≥ 0.6, so 0.3 only catches mumbling.
+    asr_min_word_prob: float = Field(default=0.3, ge=0, le=1)
+    # Speech that the VAD hears but no word covers, for at least `asr_gap_ms`, is unrecognised
+    # speech. Words are widened by `asr_word_pad_ms` on each side first, because Whisper's word
+    # boundaries are approximate. Values from the E9.1 prototype on the TTS fixtures.
+    asr_gap_ms: int = Field(default=500, ge=100)
+    asr_word_pad_ms: int = Field(default=250, ge=0)
+    # Silero VAD (bundled with faster-whisper). The library defaults (2000 ms silence, 400 ms pad)
+    # merge a whole clip into one region; these follow the speech closely (E9.1 prototype).
+    asr_vad_threshold: float = Field(default=0.5, gt=0, lt=1)
+    asr_vad_min_silence_ms: int = Field(default=300, ge=0)
+    asr_vad_speech_pad_ms: int = Field(default=100, ge=0)
 
     @field_validator("db_key", "field_key")
     @classmethod

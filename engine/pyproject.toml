@@ -67,6 +67,10 @@ ignore_missing_imports = true
 module = ["onnxruntime", "onnxruntime.*"]  # ships no type information (used behind OnnxSession)
 ignore_missing_imports = true
 
+[[tool.mypy.overrides]]
+module = ["faster_whisper", "faster_whisper.*"]  # ships no type information (used behind WhisperModelLike)
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"
